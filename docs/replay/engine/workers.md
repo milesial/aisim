@@ -422,25 +422,27 @@ For `recommend`, set `workers.aggregated.scheduler.prefill_schedule_interval` to
 positive integer or a list under `choices`. Only aggregated vLLM candidates with
 `attention_data > 1` use this domain. DP1 and disaggregated candidates use 1.
 
-`prefill_schedule_interval: N` admits prefill work only on every `N`-th pass of
-an attention-DP group. It mirrors vLLM's `prefill_schedule_interval`, which
-keeps decode steps balanced across DP ranks. It has an effect only when
-`attention_data` is above 1. vLLM 0.33.0 also applies the interval without
-data parallelism, and it gives a dense DP rank its own cadence; see vLLM
-v0.33.0 [`scheduler.py:396-425`](https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/v1/core/sched/scheduler.py#L396-L425)
-and [`:780-791`](https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/v1/core/sched/scheduler.py#L780-L791).
-vLLM 0.35.0 moves the throttle decision to the engine core. The base engine
-counts executed steps, and the DP engine uses a shared step counter. The
-scheduler defers prefill on a throttled step when capacity allows and a
-decode is running. See vLLM v0.35.0
-[`engine/core.py:704-722`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/engine/core.py#L704-L722),
-[`engine/core.py:2834-2841`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/engine/core.py#L2834-L2841)
-and [`core/sched/scheduler.py:790-794`](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/sched/scheduler.py#L790-L794).
+When decode is running, `prefill_schedule_interval: N` defers new and
+chunked prefills to every `N`-th step unless the previous release step
+left a capacity backlog. A waiting request with one token of prefill
+left can still join a decode step. Without running decode, prefill can start
+immediately.
 
-Replay requires an interval of 1 for vLLM 0.33.0 and 0.35.0 when an aggregated
-grouped FPM cache uses prefix caching or when a prefill or decode rank uses
-a grouped cache. Both rules apply at every attention DP size. Where replay
-accepts the interval, it applies it only for `attention_data` above 1.
+With grouped prefix caching, vLLM 0.35.0 prediction supports this interval
+for aggregated and prefill/decode workers. A single rank counts steps that
+schedule tokens and keeps the count across idle periods. A lockstep attention-DP
+group uses a shared wave step that starts at zero when the group wakes after
+draining. See the vLLM 0.35.0
+[single-rank counter](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/engine/core.py#L704-L722),
+[DP counter](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/engine/core.py#L2834-L2841),
+and [scheduler condition](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/sched/scheduler.py#L790-L794).
+
+With `scheduler.launch` and an interval above one, aggregated replay polls
+queued arrivals before it processes completions at the same timestamp.
+
+Other vLLM versions use the interval when `attention_data` is above 1. Grouped vLLM
+0.33.0 requires an interval of 1 for aggregated prefix caching and for both
+prefill/decode roles, with or without prefix caching on those roles.
 
 ```yaml
 engine:

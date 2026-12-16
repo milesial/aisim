@@ -734,8 +734,8 @@ With prefix caching on, replay keeps the blocks of all groups in one block pool:
 - A native rank with `kv_cache_groups` and `enable_prefix_caching` also needs
   `prefix_match_unit` (the profile's `hash_block_size_tokens`), `vllm_version`
   (`0.31.0`, `0.32.0`, `0.33.0` or `0.35.0`) and `max_model_len`. Prediction and
-  recommendation set all three. With `vllm_version` `0.33.0` or `0.35.0`,
-  the rank's `prefill_schedule_interval` is 1. Every `state` group needs a `blocks_per_request` of 1.
+  recommendation set all three. With `vllm_version` `0.33.0`, the rank's
+  `prefill_schedule_interval` is 1. Every `state` group needs a `blocks_per_request` of 1.
 - The pool must hold the blocks of one request of `max_model_len` tokens, as
   vLLM's startup check counts them. That is
   `ceil(max_model_len / block_size_tokens)` blocks for full attention. For a

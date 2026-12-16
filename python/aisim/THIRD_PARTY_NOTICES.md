@@ -4547,6 +4547,11 @@ AISim also applies these release rules in `crates/core/src/engine/config.rs`,
 `crates/core/src/perfmodel/fpm/nixl.rs`,
 `crates/core/src/perfmodel/fpm/nixl/roster.rs`, and
 `python/aisim/src/aisim/config/engine.py`.
+`crates/core/src/engine/scheduler/rank.rs` adapts the prefill step counter.
+`crates/core/src/replay/agg.rs` and
+`crates/core/src/engine/scheduler/vllm/core.rs` adapt input ordering from
+`vllm/v1/engine/core.py` at the same release. Replay retains its shared
+completion boundary for attention-DP waves.
 Copyright contributors to the vLLM project. AISim modifies these rules for
 simulation and observation. Licensed under the
 [Apache License, Version 2.0](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/LICENSE).

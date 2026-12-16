@@ -69,7 +69,7 @@ impl VllmRuleVersion {
     }
 
     pub(crate) fn requires_unit_prefill_interval(self) -> bool {
-        matches!(self, Self::V0_33_0 | Self::V0_35_0)
+        self == Self::V0_33_0
     }
 
     pub(crate) fn label(self) -> &'static str {

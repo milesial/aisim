@@ -24,7 +24,7 @@ source files independently of the generated `_version.py`.
   The worker checks the connector source hashes and observes the DS state split.
   The importer uses validated contiguous layer pages in whole block rows.
   It leaves transfer widths unset for other layouts, including split kernel rows.
-- Replay requires `prefill_schedule_interval=1`. Shared partial checkpoints,
+- Shared partial checkpoints,
   extensible allocations, sliding-window policies, and speculative cache groups
   require another audit. The probe requests fixed allocations and dense
   retention in the launch command. For P/D, leave the connector's

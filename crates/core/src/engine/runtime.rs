@@ -191,6 +191,12 @@ impl EngineFactory {
         self.config.launch.is_some()
     }
 
+    pub(crate) fn polls_arrivals_at_cadence_decision(&self) -> bool {
+        self.scheduler.is_none()
+            && self.config.launch.is_some()
+            && self.config.uses_vllm_035_prefill_cadence()
+    }
+
     pub(crate) fn uses_sglang_host_loop(&self) -> bool {
         self.scheduler.is_none()
             && self.config.backend == Backend::Sglang

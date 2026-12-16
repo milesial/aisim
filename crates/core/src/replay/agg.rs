@@ -910,6 +910,38 @@ where
         )
     }
 
+    /// With launch timing, an arrival queued at the input poll can join a
+    /// batch decided at that instant. On a cadence release step, missing
+    /// the poll can delay prefill for the whole interval. Feedback from that
+    /// decision still enters through the ordinary drain order.
+    fn poll_prefill_cadence_arrivals(&mut self) -> anyhow::Result<bool> {
+        if !self.engine.polls_arrivals_at_cadence_decision() {
+            return Ok(false);
+        }
+        let due = |at: Option<f64>| at.is_some_and(|at| at <= self.now_ms);
+        if !due(CoreAdmissionSource::next_ready_time_ms(&mut self.admission))
+            && !due(self
+                .tokenization
+                .as_ref()
+                .and_then(TokenizationStage::next_release_ms))
+            && !due(self
+                .encoder
+                .as_ref()
+                .and_then(EncoderPool::next_deadline_ms))
+        {
+            return Ok(false);
+        }
+        let ready = self.apply_worker_ready_events()?;
+        self.engine.set_prefill_cadence_input_poll(true);
+        let released = (|| -> anyhow::Result<bool> {
+            Ok(self.release_encoded_arrivals()?
+                | self.release_ready_arrivals()?
+                | self.release_tokenized()?)
+        })();
+        self.engine.set_prefill_cadence_input_poll(false);
+        Ok(ready | released?)
+    }
+
     /// Release every admission made ready by the shared admission queue. With an
     /// encoder pool the language workers see a request once its embeddings arrive.
     fn release_ready_arrivals(&mut self) -> anyhow::Result<bool> {
@@ -1247,6 +1279,7 @@ where
             self.stats.semantic_drain_count += 1;
         }
         let mut consecutive_internal_steps = 0usize;
+        let mut first_iteration = true;
         loop {
             let mut changed = false;
             // Settle idle deadlines first: a completion below may release a
@@ -1255,6 +1288,9 @@ where
             let released = self.placement.advance_clock(self.now_ms)?;
             changed |= !released.is_empty();
             self.dispatch_placements(released)?;
+            if std::mem::take(&mut first_iteration) {
+                changed |= self.poll_prefill_cadence_arrivals()?;
+            }
             // Outputs held from an earlier pass leave before those of a pass
             // that completes now.
             changed |= self.apply_due_emissions()?;

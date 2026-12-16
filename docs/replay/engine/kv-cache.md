@@ -1299,8 +1299,7 @@ full-state scratch count.
 - For vLLM 0.35.0, the probe reads cache retention from each group's manager.
   Warm Mamba replay requires dense checkpoint retention
   (`prefix_cache_retention_interval=None`). The default sparse retention and
-  shared partial checkpoints require separate rules. Use
-  `scheduler.prefill_schedule_interval: 1`.
+  shared partial checkpoints require separate rules.
 
 - **Grouped caches.** Some whole-forward (FPM) profiles describe several KV
   groups, such as sliding-window and full attention, sharing one byte budget.
@@ -1357,8 +1356,8 @@ full-state scratch count.
   runtime memory records `runtime_framework_version`, the vLLM version of its
   evidence, that version equals the `backend_version`. A set
   `prefix_match_unit` equals `hash_block_size_tokens`. For GLM-5.3-Flash, the
-  hash block and `max_batched_tokens` are multiples of 4. On vLLM 0.33.0 and 0.35.0,
-  `scheduler.prefill_schedule_interval` is 1. These releases hold prefills at
+  hash block and `max_batched_tokens` are multiples of 4. On vLLM 0.33.0,
+  `scheduler.prefill_schedule_interval` is 1. This release holds prefills at
   attention DP size 1 too, and replay does not model that; see
   [vLLM prefill schedule interval](workers.md#vllm-prefill-schedule-interval).
   A recommendation and an onboarding plan run with 1. A prediction or a native
@@ -1436,7 +1435,7 @@ full-state scratch count.
   a count of 1 they record one `prefill_checkpoint_alignment`, and each of
   them has the smallest block of the prefix-cacheable groups. With a count of
   0 no group has an alignment. On
-  vLLM 0.33.0 and 0.35.0, `prefill_schedule_interval` is 1. On every modeled
+  vLLM 0.33.0, `prefill_schedule_interval` is 1. On every modeled
   version, no `state` group with `prefix_cacheable: false` has a positive
   `prefill_checkpoint_blocks`. `max_model_len` is set, and the pool holds one prompt of
   `max_model_len` plus the state blocks of one request. `preemption_mode` is
@@ -1789,7 +1788,7 @@ full-state scratch count.
   and [v0.33.0](https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/distributed/kv_transfer/kv_connector/v1/nixl/metadata.py#L186-L203).
   A missing initialized model dtype in an older worker leaves that comparison unresolved.
   `engine.backend_version` must be `0.31.0`, `0.32.0`, `0.33.0` or `0.35.0`. On
-  `0.33.0` and `0.35.0`, a prefill or decode rank refuses
+  `0.33.0`, a prefill or decode rank refuses
   `scheduler.prefill_schedule_interval` above 1, with prefix caching on or off.
   The rule applies when `attention_data` is above 1 too. See
   [vLLM prefill schedule interval](workers.md#vllm-prefill-schedule-interval).
