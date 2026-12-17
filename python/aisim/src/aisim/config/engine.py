@@ -175,7 +175,7 @@ class SchedulerPredictionConfig(StrictModel):
         default=0.0, description="SGLang only: measured serial batch-selection cost per pass with model work."
     )
     prefill_schedule_interval: PositiveInt = Field(
-        default=1, description="vLLM only: admit prefill once every N attention-DP group passes."
+        default=1, description="vLLM only: scheduler steps between prefill admissions while decode is running."
     )
     prefill_decode_interval: NonNegativeInt = Field(
         default=0,
@@ -1914,11 +1914,8 @@ def _validate_fpm_profile(engine, modes: set[str], backends: set[str]) -> None:
                 if engine.nextn or engine.speculation is not None:
                     raise ValueError("grouped FPM cache supports only vLLM without speculative decoding")
                 cache = worker.kv_cache
-                # These releases also throttle prefills at attention DP size 1.
-                interval_unsupported = (
-                    backend_version in GROUPED_UNIT_INTERVAL_VERSIONS
-                    and worker.scheduler.prefill_schedule_interval != 1
-                )
+                # Replay does not model the vLLM 0.33.0 single-rank cadence.
+                interval_unsupported = backend_version == "0.33.0" and worker.scheduler.prefill_schedule_interval != 1
                 if pd_pair and role != "aggregated" and interval_unsupported:
                     raise ValueError(GROUPED_PD_INTERVAL_TEXT.format(version=backend_version))
                 if cache.prefix_caching:
@@ -2096,7 +2093,6 @@ def grouped_prefix_caching_requirements(
 
 GROUPED_PD_VERSIONS = ("0.31.0", "0.32.0", "0.33.0", "0.35.0")
 GROUPED_PD_VERSION_TEXT = "grouped FPM cache P/D is modeled for vLLM 0.31.0, 0.32.0, 0.33.0 and 0.35.0 only"
-GROUPED_UNIT_INTERVAL_VERSIONS = ("0.33.0", "0.35.0")
 GROUPED_PD_INTERVAL_TEXT = (
     "grouped FPM cache P/D on vLLM {version} requires prefill_schedule_interval=1; vLLM {version} holds prefills at "
     "attention DP size 1 too, and replay does not model that"

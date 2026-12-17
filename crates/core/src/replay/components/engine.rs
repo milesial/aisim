@@ -337,6 +337,7 @@ where
     pending_removal: BTreeSet<usize>,
     pending_startup: BTreeSet<usize>,
     factory: ReplayRoleFactory,
+    prefill_cadence_input_poll: bool,
     /// Set in a wall-clock run, the only one a KV connector runs in.
     connector_io: Option<ConnectorIo>,
     /// Workers that hold a completed pass's outputs.
@@ -390,6 +391,7 @@ where
             pending_removal: BTreeSet::new(),
             pending_startup: BTreeSet::new(),
             factory,
+            prefill_cadence_input_poll: false,
             connector_io: None,
             holding_workers: BTreeSet::new(),
             held_prefill_tokens: 0,
@@ -1111,6 +1113,14 @@ where
         Ok(())
     }
 
+    pub(crate) fn polls_arrivals_at_cadence_decision(&self) -> bool {
+        self.factory.polls_arrivals_at_cadence_decision()
+    }
+
+    pub(crate) fn set_prefill_cadence_input_poll(&mut self, open: bool) {
+        self.prefill_cadence_input_poll = open;
+    }
+
     pub(crate) fn apply_command(
         &mut self,
         scheduler_id: usize,
@@ -1125,10 +1135,26 @@ where
             } => Some((*request_id, *discard_pending_output)),
             _ => None,
         };
-        let effects = self
-            .required_worker_mut(owner.worker_id)?
-            .engine
-            .apply_command_effects(SchedulerCommand::new(owner.dp_rank, command), now_ms)
+        let queued_at_poll =
+            self.prefill_cadence_input_poll && matches!(command, Command::Submit(_));
+        let engine = &mut self.required_worker_mut(owner.worker_id)?.engine;
+        if queued_at_poll {
+            engine
+                .ranks_mut()
+                .nth(owner.dp_rank as usize)
+                .context("offline replay submission references an unknown DP rank")?
+                .set_prefill_cadence_input_poll(true);
+        }
+        let effects =
+            engine.apply_command_effects(SchedulerCommand::new(owner.dp_rank, command), now_ms);
+        if queued_at_poll {
+            engine
+                .ranks_mut()
+                .nth(owner.dp_rank as usize)
+                .expect("submission rank was found before applying the command")
+                .set_prefill_cadence_input_poll(false);
+        }
+        let effects = effects
             .map_err(crate::replay::error::engine_boundary)?
             .into_by_rank()
             .into_iter()

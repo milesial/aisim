@@ -678,6 +678,10 @@ impl ReplayRoleFactory {
         self.factory.can_have_internal_deadlines()
     }
 
+    pub(crate) fn polls_arrivals_at_cadence_decision(&self) -> bool {
+        self.factory.polls_arrivals_at_cadence_decision()
+    }
+
     pub(crate) fn can_hold_outputs(&self) -> bool {
         self.factory.can_hold_outputs()
     }

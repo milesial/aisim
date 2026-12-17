@@ -107,6 +107,112 @@ fn record(report: &ReplayReport, id: u128) -> &PerRequestRecord {
         .unwrap()
 }
 
+fn grouped_cadence_engine(interval: usize) -> EngineConfig {
+    EngineConfig {
+        enable_prefix_caching: true,
+        prefix_match_unit: Some(4),
+        vllm_version: Some("0.35.0".into()),
+        kv_cache_capacity_bytes: Some(64_000),
+        max_model_len: Some(256),
+        kv_cache_groups: serde_json::from_value(serde_json::json!([{
+            "name": "full",
+            "kind": "attention",
+            "num_layers": 1,
+            "block_size_tokens": 4,
+            "page_size_bytes": 1000,
+            "prefix_cacheable": true
+        }]))
+        .unwrap(),
+        prefill_schedule_interval: interval,
+        ..engine(64)
+    }
+}
+
+#[test]
+fn grouped_prefill_cadence_uses_rank_steps_or_dp_waves_after_idle() {
+    for (dp_size, interval, expected) in
+        [(1, 1, 300.0), (1, 4, 310.0), (2, 1, 300.0), (2, 4, 330.0)]
+    {
+        let requests = [
+            tokens_request(1, vec![1; 8], 2, 0.0),
+            tokens_request(2, vec![2; 8], 50, 200.0),
+            tokens_request(3, vec![1; 8], 1, 300.0),
+        ]
+        .into_iter()
+        .map(|r| DirectRequest {
+            preferred_dp_rank: Some(0),
+            ..r
+        })
+        .collect();
+        let config = ReplayEngineConfig {
+            dp_size,
+            rank: EngineConfig {
+                async_scheduling: Some(false),
+                ..grouped_cadence_engine(interval)
+            },
+            ..Default::default()
+        };
+        let report = replay_requests(config, requests).run().unwrap();
+        // Request 1 drains after two forwards. Request 2 starts the new
+        // wave with a fresh prefill at 200 ms. At 300 ms a single rank is
+        // at lifetime step 3 and the DP group is at wave step 1.
+        assert_eq!(record(&report, 2).first_admit_ms, Some(200.0));
+        let arrival = record(&report, 3);
+        assert_eq!(
+            arrival.first_admit_ms,
+            Some(expected),
+            "DP{dp_size} interval {interval}"
+        );
+        assert_eq!(arrival.reused_input_tokens, 4);
+        assert_eq!(report.request_counts.completed_requests, 3);
+    }
+}
+
+#[test]
+fn idle_rank_joins_the_existing_grouped_cadence_wave() {
+    let requests = [
+        ((1, 8, 50, 0.0), 0),
+        ((2, 8, 50, 110.0), 1),
+        ((3, 8, 1, 210.0), 1),
+    ]
+    .iter()
+    .map(|(fields, rank)| DirectRequest {
+        preferred_dp_rank: Some(*rank),
+        ..request(fields)
+    })
+    .collect();
+    let config = ReplayEngineConfig {
+        dp_size: 2,
+        rank: EngineConfig {
+            async_scheduling: Some(false),
+            ..grouped_cadence_engine(4)
+        },
+        ..Default::default()
+    };
+    let report = replay_requests(config, requests).run().unwrap();
+    // Rank 0 runs steps 0 and 1 while rank 1 is idle. Rank 1 starts its
+    // prefill on step 2 because it has no decode work. The arrival at step
+    // 3 waits for shared step 4, even though rank 1 has only run two forwards.
+    assert_eq!(record(&report, 2).first_admit_ms, Some(110.0));
+    assert_eq!(record(&report, 3).first_admit_ms, Some(220.0));
+}
+
+#[test]
+fn arrival_tied_with_a_grouped_cadence_decision_joins_that_pass() {
+    let config = launch(grouped_cadence_engine(4), [0.0; 3], 0.0);
+    let run_arrival = |at| {
+        run(
+            config.clone(),
+            &[(1, 8, 2, 0.0), (2, 8, 50, 200.0), (3, 8, 1, at)],
+        )
+    };
+    // The first decode after idle is scheduled for 300 ms (lifetime step
+    // 3). Its zero-duration launch makes the decision for lifetime step 4
+    // at 300 ms. The tied arrival joins step 4, which starts at 310 ms.
+    assert_eq!(record(&run_arrival(300.0), 3).first_admit_ms, Some(310.0));
+    assert_eq!(record(&run_arrival(300.001), 3).first_admit_ms, Some(350.0));
+}
+
 #[test]
 fn arrivals_after_the_last_running_request_get_its_blocks_at_once() {
     // R (24 tokens) prefills until 100 and finishes in its decode pass at 110.

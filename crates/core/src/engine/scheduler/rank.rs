@@ -89,6 +89,9 @@ pub struct SchedulerRank {
     forward_batch: Option<RankForwardBatch>,
     /// Steps between the prefill cadence steps of an attention-DP group.
     prefill_schedule_interval: usize,
+    /// Single-rank vLLM v0.35.0 counts passes that schedule tokens, including
+    /// across idle periods. See vllm/v1/engine/core.py at tag v0.35.0.
+    cadence_executed_steps: Option<u64>,
     /// Whether the prepared group step defers new prefills.
     throttle_prefills: bool,
     /// vLLM `launch`: outputs the engine loop has not returned yet.
@@ -318,6 +321,9 @@ impl SchedulerRank {
             capture_forward_batches: false,
             forward_batch: None,
             prefill_schedule_interval,
+            cadence_executed_steps: (identity.dp_size.get() == 1
+                && config.uses_vllm_035_prefill_cadence())
+            .then_some(0),
             throttle_prefills: false,
             held_outputs: config.launch.map(|_| HeldOutputs::default()),
             afd_request_kv_capacity: None,
@@ -348,10 +354,17 @@ impl SchedulerRank {
             capture_forward_batches: false,
             forward_batch: None,
             prefill_schedule_interval: config.prefill_schedule_interval,
+            cadence_executed_steps: None,
             throttle_prefills: false,
             held_outputs: None,
             afd_request_kv_capacity: None,
         })
+    }
+
+    pub(crate) fn set_prefill_cadence_input_poll(&mut self, open: bool) {
+        if let EngineCore::Vllm(core) = &mut self.core {
+            core.set_prefill_cadence_input_poll(open);
+        }
     }
 
     fn core_command(command: Command) -> CoreCommand {
@@ -556,11 +569,14 @@ impl RankEngine for SchedulerRank {
     }
 
     fn prepare_group_pass(&mut self, wave_step: u64, dp_size: std::num::NonZeroU32) {
-        self.throttle_prefills = super::interface::throttles_prefills(
-            wave_step,
-            dp_size.get(),
-            self.prefill_schedule_interval,
-        );
+        self.throttle_prefills = match self.cadence_executed_steps {
+            Some(steps) => !steps.is_multiple_of(self.prefill_schedule_interval as u64),
+            None => super::interface::throttles_prefills(
+                wave_step,
+                dp_size.get(),
+                self.prefill_schedule_interval,
+            ),
+        };
         self.core.prepare_group_pass(wave_step);
     }
 
@@ -573,6 +589,9 @@ impl RankEngine for SchedulerRank {
     }
 
     fn finish_group_pass(&mut self, any_rank_prefilled: bool, any_rank_ran_model: bool) {
+        if let Some(steps) = &mut self.cadence_executed_steps {
+            *steps += u64::from(any_rank_ran_model);
+        }
         self.core
             .finish_group_pass(any_rank_prefilled, any_rank_ran_model);
     }

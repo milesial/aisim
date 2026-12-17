@@ -9,7 +9,7 @@
 // the v0.31.0 (db9527a46873454610df6dbedf79a36d6bf1a7f6) and v0.32.0
 // (5df63a7203cdb9328d824a27b682e77c7b9928be) grouped KV rules and grouped KV
 // handoff rules and of the v0.33.0 (4ba787ec9959e566d3b587a796dff07673324da5)
-// grouped KV rules;
+// grouped KV rules, and the v0.35.0 input poll at a cadence decision;
 // immutable sources and license: THIRD_PARTY_NOTICES.md.
 // MTP/G2 semantics additionally adapted from vLLM v0.32.0, commit
 // 5df63a7203cdb9328d824a27b682e77c7b9928be, vllm/v1/core/sched/scheduler.py
@@ -97,6 +97,8 @@ pub(crate) struct VllmRequestState {
     /// `launch`: when the request reached the engine. vLLM decides a pass
     /// with the requests that arrived before that decision.
     arrival_ms: f64,
+    /// The arrival was queued before the engine's input poll at this time.
+    queued_at_input_poll: bool,
     is_decode_handoff: bool,
     /// Completion blocks an activated handoff has yet to allocate. Set at
     /// activation: no-evict admission, the one reader, never preempts, so the
@@ -902,6 +904,7 @@ pub(crate) struct VllmCore {
     kv_connector_in_process: bool,
     /// The newest pass left a connector step that blocks the engine thread.
     engine_blocked_by_connector_step: bool,
+    prefill_cadence_input_poll: bool,
     /// The scheduled pass awaiting its forward time.
     unpriced: Option<UnpricedPass>,
     /// `launch`, load poll: CPU-tier loads whose copy completed but which
@@ -1466,6 +1469,7 @@ impl VllmCore {
             kv_connector: None,
             kv_connector_in_process: false,
             engine_blocked_by_connector_step: false,
+            prefill_cadence_input_poll: false,
             unpriced: None,
             pending_activations: Vec::new(),
             load_clock: FxHashMap::default(),
@@ -1483,6 +1487,10 @@ impl VllmCore {
             }
             core
         })
+    }
+
+    pub(crate) fn set_prefill_cadence_input_poll(&mut self, open: bool) {
+        self.prefill_cadence_input_poll = open;
     }
 
     /// The rank's group is about to schedule a pass. Idle siblings also
@@ -2355,6 +2363,7 @@ impl VllmCore {
         let mut request = self.make_request_state(request, RequestStatus::Waiting, waiting_order);
         request.admissible_from_pass = admissible_from_pass;
         request.arrival_ms = arrival_ms;
+        request.queued_at_input_poll = self.prefill_cadence_input_poll;
         self.state.insert_waiting(uuid, request);
         if let Some(request) = self.state.requests.get(&uuid) {
             request.debug_assert_progress(uuid);
@@ -2445,6 +2454,7 @@ impl VllmCore {
             waiting_order,
             admissible_from_pass: 0,
             arrival_ms: 0.0,
+            queued_at_input_poll: false,
             is_decode_handoff: false,
             handoff_tail_blocks: 0,
             num_computed_tokens: 0,
@@ -3987,7 +3997,13 @@ impl VllmCore {
                 .as_ref()
                 .map(|_| self.request_prefill_reservation_blocks(uuid))
                 .unwrap_or_default();
-            let (reject_before_admission, admission_stage, admissible_from_pass, arrival_ms) = {
+            let (
+                reject_before_admission,
+                admission_stage,
+                admissible_from_pass,
+                arrival_ms,
+                queued_at_input_poll,
+            ) = {
                 let request = self
                     .state
                     .requests
@@ -4009,18 +4025,21 @@ impl VllmCore {
                     },
                     request.admissible_from_pass,
                     request.arrival_ms,
+                    request.queued_at_input_poll,
                 )
             };
             // vLLM committed this pass before the request arrived; FCFS keeps
             // later arrivals behind it. With `launch`, vLLM decided this pass
             // at `next_decision_ms` if it followed the previous one back to
-            // back, and a request arriving at that instant is too late. A
-            // committed batch without other work runs no forward, so the
-            // arrivals then run at once. While a pass is in flight, that empty
-            // step processes it first, so this pass stays empty and replay
+            // back. An arrival at that instant is too late unless the input
+            // poll already saw it. A committed batch without other work runs
+            // no forward, so the arrivals then run at once. While a pass is
+            // in flight, that empty step processes it first. Replay then
             // decides again at the same instant.
             let arrived_after_decision = if self.args.launch.is_some() {
-                previous_in_flight && arrival_ms >= self.next_decision_ms
+                previous_in_flight
+                    && (arrival_ms > self.next_decision_ms
+                        || (arrival_ms == self.next_decision_ms && !queued_at_input_poll))
             } else {
                 admissible_from_pass > self.passes_executed
             };
